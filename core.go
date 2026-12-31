@@ -65,3 +65,48 @@ func SerializeExtJSON(v Value) string { return generated.SerializeExtJSON(v) }
 func SerializeExtJSONIndent(v Value, space int) string {
 	return generated.SerializeExtJSONIndent(v, space)
 }
+
+// ── fabric crypto — AEAD envelopes and split-key derivation (GO-W04) ────
+// Zero-dependency verdict of the wave: the entire crypto plane is go
+// stdlib. The implementation is converter-generated; the canonical docs
+// live on the generated items.
+
+type MessageEnvelope = generated.MessageEnvelope
+type OpenedEnvelope = generated.OpenedEnvelope
+type HeaderPair = generated.HeaderPair
+type MessageKeyUnknownError = generated.MessageKeyUnknownError
+type MessagePlaintextRejectedError = generated.MessagePlaintextRejectedError
+type MessageIntegrityViolationError = generated.MessageIntegrityViolationError
+
+// EnvelopeMarker is the wire marker of the sealed-envelope shape.
+const EnvelopeMarker = generated.EnvelopeMarker
+
+// IsEnvelope reports whether a parsed wire object is an encrypted envelope.
+func IsEnvelope(parsed Value) bool { return generated.IsEnvelope(parsed) }
+
+// SealEnvelope seals payload + sensitive headers into the wire envelope
+// string — freshly random iv per message, key is the 32-byte generation key.
+func SealEnvelope(key []byte, generation int64, payload Value, headers []HeaderPair) (string, error) {
+	return generated.SealEnvelope(key, generation, payload, headers)
+}
+
+// OpenEnvelope opens a wire envelope — keyResolver maps a generation to its
+// 32-byte key (nil outside the retained window). Errors are the contract
+// types; undecryptable content is never delivered.
+func OpenEnvelope(envelope MessageEnvelope, keyResolver func(generation int64) []byte) (OpenedEnvelope, error) {
+	return generated.OpenEnvelope(envelope, keyResolver)
+}
+
+// RewrapEnvelope is the KMS ReEncrypt primitive — fabric machinery only:
+// re-encrypts the exact plaintext bytes under the new generation, never
+// parsed never re-serialized.
+func RewrapEnvelope(envelope MessageEnvelope, keyResolver func(generation int64) []byte, newKey []byte, newGeneration int64) (string, error) {
+	return generated.RewrapEnvelope(envelope, keyResolver, newKey, newGeneration)
+}
+
+// DeriveMessageKey derives the 32-byte generation key:
+// HMAC-SHA256(utf8(partA), `${partB}:${generation}`) — byte-exact by
+// algorithm definition.
+func DeriveMessageKey(partA, partB string, generation int64) []byte {
+	return generated.DeriveMessageKey(partA, partB, generation)
+}
