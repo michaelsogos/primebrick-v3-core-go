@@ -11,19 +11,22 @@
 //   - full grammar validation, trailing-comma rejection
 //   - duplicate-key rejection on the RAW key bytes as written (an escaped
 //     key spelled differently is not a duplicate — reference semantics)
-//   - ALL integer-valued numbers materialize as *big.Int — pure digit
+//   - ALL integer-valued numbers materialize as bigint — pure digit
 //     tokens at arbitrary precision, plus float-notation forms whose
 //     double value is a safe integer (1e3 → 1000, 1.0 → 1); non-integral
-//     floats stay float64. No number|bigint ambiguity for consumers.
+//     floats stay Number. No number|bigint ambiguity for consumers — the
+//     typed value model makes the discrimination compile-time visible.
 //   - ONE exception, by shape never by key: inside an RFC7807
 //     problem-details object (type+title+detail strings present) an
-//     integer status stays float64 — the error model is HTTP-native,
+//     integer status stays Number — the error model is HTTP-native,
 //     its status is never a domain integer. An integer status anywhere
 //     else is a domain integer and stays bigint, always.
 //
 // SER — bigint serializes as bare JSON digits at arbitrary precision;
 // floats print ECMAScript-exact (see floatprint.go); object keys in
-// insertion order; compact, no spaces.
+// insertion order; decimal degrades to its self-describing wire string
+// through the single Value.ToWire mechanism. Compact by default;
+// SerializeExtJSONIndent mirrors the reference `space` parameter.
 package core
 
 import (
@@ -32,8 +35,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
-	decimal "github.com/michaelsogos/primebrick-decimal-go/v3"
 )
 
 // SyntaxError is the parse-failure type — mirror of the reference
@@ -57,7 +58,7 @@ type scope struct {
 	first  bool
 	keys   map[string]bool // raw key tokens as written — dup detection bytes
 	objVal *OrderedObject
-	arrVal []any
+	arrVal []Value
 	key    string // decoded key awaiting its value
 }
 
@@ -66,7 +67,7 @@ type parser struct {
 	i      int
 	n      int
 	stack  []scope
-	result any
+	result Value
 }
 
 var (
@@ -76,22 +77,24 @@ var (
 
 // ParseExtJSON parses an ext-json document strictly — the contract documented
 // at the package level. Malformed input, trailing commas and duplicate keys
-// at any depth fail with *SyntaxError carrying the contractual position.
-func ParseExtJSON(text string) (any, error) {
+// at every depth fail with *SyntaxError carrying the contractual position.
+// The returned tree is typed over the seven base kinds — decimal never
+// emerges from parsing (it enters by construction or PG hydration).
+func ParseExtJSON(text string) (Value, error) {
 	p := &parser{
 		t:     text,
 		n:     len(text),
 		stack: []scope{{obj: false, st: stVal, first: true}},
 	}
 	if err := p.run(); err != nil {
-		return nil, err
+		return Value{}, err
 	}
 	return p.result, nil
 }
 
 // ParseExtJSONMust is the panic convenience mirror of ParseExtJSON — for
 // wiring and test contexts where malformed input is a programmer error.
-func ParseExtJSONMust(text string) any {
+func ParseExtJSONMust(text string) Value {
 	v, err := ParseExtJSON(text)
 	if err != nil {
 		panic(err)
@@ -113,7 +116,7 @@ func (p *parser) top() *scope { return &p.stack[len(p.stack)-1] }
 
 // attach completes a value into the current container — or captures the
 // document root at depth one.
-func (p *parser) attach(v any) {
+func (p *parser) attach(v Value) {
 	if len(p.stack) == 1 {
 		p.result = v
 		return
@@ -213,11 +216,11 @@ func (p *parser) token() error {
 	p.i = j
 	switch lit {
 	case "true":
-		p.attach(true)
+		p.attach(Bool(true))
 	case "false":
-		p.attach(false)
+		p.attach(Bool(false))
 	case "null":
-		p.attach(nil)
+		p.attach(Null())
 	default:
 		if !numLiteralRe.MatchString(lit) {
 			return p.fail("invalid literal " + lit)
@@ -234,24 +237,24 @@ func (p *parser) token() error {
 // arbitrary precision (math/big parses them exactly, always — the reference
 // unsafe-digit ceremony exists only because JavaScript materials float64
 // first); float-notation literals become bigint when their double value is
-// a safe integer, otherwise stay float64.
-func numberValue(lit string) any {
+// a safe integer, otherwise stay Number.
+func numberValue(lit string) Value {
 	if intTokenRe.MatchString(lit) {
 		bi, _ := new(big.Int).SetString(lit, 10)
-		return bi
+		return BigInt(bi)
 	}
 	f, err := strconv.ParseFloat(lit, 64)
 	if err != nil {
 		// ErrRange overflow/underflow still yields the value (±Inf or 0) —
 		// the exact double JSON.parse produces for the same literal.
 		if numErr, ok := err.(*strconv.NumError); !ok || numErr.Err != strconv.ErrRange {
-			return f // unreachable for grammar-valid literals — defensive
+			return Number(f) // unreachable for grammar-valid literals — defensive
 		}
 	}
 	if isSafeInteger(f) {
-		return big.NewInt(int64(f))
+		return BigInt(big.NewInt(int64(f)))
 	}
-	return f
+	return Number(f)
 }
 
 // isSafeInteger mirrors Number.isSafeInteger: finite, integral, |v| ≤ 2^53-1.
@@ -305,7 +308,7 @@ func (p *parser) stringToken() error {
 		if err != nil {
 			return err
 		}
-		p.attach(decoded)
+		p.attach(Str(decoded))
 		top.first = false
 		top.st = stSep
 		return nil
@@ -319,7 +322,7 @@ func (p *parser) closeObject() error {
 	p.i++
 	obj := closed.objVal
 	rfc7807Adjust(obj)
-	p.attach(obj)
+	p.attach(Object(obj))
 	return nil
 }
 
@@ -327,17 +330,13 @@ func (p *parser) closeArray() error {
 	closed := p.stack[len(p.stack)-1]
 	p.stack = p.stack[:len(p.stack)-1]
 	p.i++
-	arr := closed.arrVal
-	if arr == nil {
-		arr = []any{}
-	}
-	p.attach(arr)
+	p.attach(Value{kind: KindArray, arr: closed.arrVal})
 	return nil
 }
 
 // rfc7807Adjust applies the problem-details shape exemption at object close:
 // type+title+detail strings present AND status materialized as an integer
-// bigint → status reverts to float64. The reference never converts it (the
+// bigint → status reverts to Number. The reference never converts it (the
 // exemption fires before the bigint walk); converting back loses precision
 // beyond 2^53 exactly as the reference never having it — same outcomes,
 // and HTTP status codes never leave the safe domain regardless.
@@ -348,22 +347,22 @@ func rfc7807Adjust(obj *OrderedObject) {
 	if !ok1 || !ok2 || !ok3 {
 		return
 	}
-	if _, ok := t.(string); !ok {
+	if _, ok := t.AsString(); !ok {
 		return
 	}
-	if _, ok := ti.(string); !ok {
+	if _, ok := ti.AsString(); !ok {
 		return
 	}
-	if _, ok := d.(string); !ok {
+	if _, ok := d.AsString(); !ok {
 		return
 	}
 	sv, ok := obj.Get("status")
 	if !ok {
 		return
 	}
-	if bi, isBig := sv.(*big.Int); isBig {
+	if bi, isBig := sv.AsBigInt(); isBig {
 		f, _ := strconv.ParseFloat(bi.String(), 64)
-		obj.Set("status", f)
+		obj.Set("status", Number(f))
 	}
 }
 
@@ -468,86 +467,99 @@ func decodeStringContent(raw string) (string, error) {
 	return sb.String(), nil
 }
 
-// SerializeExtJSON renders a value-model value to its compact ext-json wire
-// form — object keys in insertion order, bigint as bare digits at arbitrary
-// precision, floats ECMAScript-exact, decimal values as their self-describing
-// wire string. Unsupported Go types are programmer errors and panic with
-// *TypeError (the documented decimal-go pattern); non-finite floats are
-// DATA and serialize as null, the JSON.stringify concession.
-func SerializeExtJSON(v any) string {
+// SerializeExtJSON renders a typed value to its compact ext-json wire form —
+// object keys in insertion order, bigint as bare digits at arbitrary
+// precision, floats ECMAScript-exact, decimal degraded to its
+// self-describing wire string through the single ToWire mechanism.
+// Non-finite floats are DATA and serialize as null, the JSON.stringify
+// concession (see floatprint.go).
+func SerializeExtJSON(v Value) string {
 	var sb strings.Builder
-	writeValue(&sb, v)
+	writeValue(&sb, v, 0, 0)
 	return sb.String()
 }
 
-func writeValue(sb *strings.Builder, v any) {
-	switch x := v.(type) {
-	case nil:
+// SerializeExtJSONIndent renders with the reference `space` parameter —
+// mirror of JSON.stringify(value, null, space): each item on its own line
+// indented by space*depth, a single space after the key colon, empty
+// containers compact. Space clamps to 10 and non-positive values degrade
+// to the compact form — the exact ECMA semantics.
+func SerializeExtJSONIndent(v Value, space int) string {
+	if space > 10 {
+		space = 10
+	}
+	var sb strings.Builder
+	writeValue(&sb, v, space, 0)
+	return sb.String()
+}
+
+func newlineIndent(sb *strings.Builder, space, depth int) {
+	sb.WriteByte('\n')
+	for range space * depth {
+		sb.WriteByte(' ')
+	}
+}
+
+func writeValue(sb *strings.Builder, v Value, space, depth int) {
+	switch v.kind {
+	case KindNull:
 		sb.WriteString("null")
-	case bool:
-		if x {
+	case KindBool:
+		if v.b {
 			sb.WriteString("true")
 		} else {
 			sb.WriteString("false")
 		}
-	case string:
-		writeString(sb, x)
-	case float64:
-		sb.WriteString(printFloat(x))
-	case *big.Int:
-		sb.WriteString(x.String())
-	case decimal.Decimal:
-		writeString(sb, x.ToWireString())
-	case *decimal.Decimal:
-		writeString(sb, x.ToWireString())
-	case []any:
+	case KindNumber:
+		sb.WriteString(printFloat(v.n))
+	case KindBigInt:
+		sb.WriteString(v.bi.String())
+	case KindString:
+		writeString(sb, v.s)
+	case KindDecimal:
+		// semantic kinds serialize through their wire degradation — one
+		// mechanism, defined once on the value model, so the emitted bytes
+		// are the degraded tree by construction (mirror rs D-RS8).
+		writeValue(sb, v.ToWire(), space, depth)
+	case KindArray:
 		sb.WriteByte('[')
-		for i, item := range x {
+		for i, item := range v.arr {
 			if i > 0 {
 				sb.WriteByte(',')
 			}
-			writeValue(sb, item)
+			if space > 0 {
+				newlineIndent(sb, space, depth+1)
+			}
+			writeValue(sb, item, space, depth+1)
+		}
+		if len(v.arr) > 0 && space > 0 {
+			newlineIndent(sb, space, depth)
 		}
 		sb.WriteByte(']')
-	case *OrderedObject:
-		writeObject(sb, x)
-	case OrderedObject:
-		writeObject(sb, &x)
-	case int:
-		sb.WriteString(strconv.Itoa(x))
-	case int8:
-		sb.WriteString(strconv.FormatInt(int64(x), 10))
-	case int16:
-		sb.WriteString(strconv.FormatInt(int64(x), 10))
-	case int32:
-		sb.WriteString(strconv.FormatInt(int64(x), 10))
-	case int64:
-		sb.WriteString(strconv.FormatInt(x, 10))
-	case uint:
-		sb.WriteString(strconv.FormatUint(uint64(x), 10))
-	case uint8:
-		sb.WriteString(strconv.FormatUint(uint64(x), 10))
-	case uint16:
-		sb.WriteString(strconv.FormatUint(uint64(x), 10))
-	case uint32:
-		sb.WriteString(strconv.FormatUint(uint64(x), 10))
-	case uint64:
-		sb.WriteString(strconv.FormatUint(x, 10))
-	default:
-		panic(&TypeError{Message: "unsupported type for ext-json serialization"})
+	case KindObject:
+		writeObject(sb, v.obj, space, depth)
 	}
 }
 
-func writeObject(sb *strings.Builder, o *OrderedObject) {
+func writeObject(sb *strings.Builder, o *OrderedObject, space, depth int) {
 	sb.WriteByte('{')
 	for i := 0; i < o.Len(); i++ {
 		if i > 0 {
 			sb.WriteByte(',')
 		}
+		if space > 0 {
+			newlineIndent(sb, space, depth+1)
+		}
 		k, val := o.At(i)
 		writeString(sb, k)
 		sb.WriteByte(':')
-		writeValue(sb, val)
+		if space > 0 {
+			sb.WriteByte(' ')
+		}
+		writeValue(sb, val, space, depth+1)
+	}
+	if o.Len() > 0 && space > 0 {
+		newlineIndent(sb, space, depth)
 	}
 	sb.WriteByte('}')
 }

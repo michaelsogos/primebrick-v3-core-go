@@ -10,80 +10,120 @@ import (
 	"math/big"
 	"strings"
 	"testing"
+
+	decimal "github.com/michaelsogos/primebrick-decimal-go/v3"
 )
 
 // describe renders a parsed value in a canonical inspection form — kinds
 // explicit, object keys in order, floats through the ECMA printer. The
 // test comparisons ride on this projection, never on Go map iteration.
-func describe(v any) string {
-	switch x := v.(type) {
-	case nil:
+func describe(v Value) string {
+	switch v.Kind() {
+	case KindNull:
 		return "null"
-	case bool:
-		if x {
+	case KindBool:
+		if b, _ := v.AsBool(); b {
 			return "true"
 		}
 		return "false"
-	case string:
-		return "str(" + x + ")"
-	case float64:
-		return "num(" + printFloat(x) + ")"
-	case *big.Int:
-		return "bigint(" + x.String() + ")"
-	case []any:
-		parts := make([]string, len(x))
-		for i, item := range x {
+	case KindString:
+		s, _ := v.AsString()
+		return "str(" + s + ")"
+	case KindNumber:
+		n, _ := v.AsNumber()
+		return "num(" + printFloat(n) + ")"
+	case KindBigInt:
+		bi, _ := v.AsBigInt()
+		return "bigint(" + bi.String() + ")"
+	case KindArray:
+		arr, _ := v.AsArray()
+		parts := make([]string, len(arr))
+		for i, item := range arr {
 			parts[i] = describe(item)
 		}
 		return "[" + strings.Join(parts, ",") + "]"
-	case *OrderedObject:
+	case KindObject:
+		obj, _ := v.AsObject()
 		var sb strings.Builder
 		sb.WriteString("{")
-		for i := 0; i < x.Len(); i++ {
+		for i := 0; i < obj.Len(); i++ {
 			if i > 0 {
 				sb.WriteString(",")
 			}
-			k, val := x.At(i)
+			k, val := obj.At(i)
 			sb.WriteString(k)
 			sb.WriteString(":")
 			sb.WriteString(describe(val))
 		}
 		sb.WriteString("}")
 		return sb.String()
-	default:
-		return "<?>"
+	case KindDecimal:
+		d, _ := v.AsDecimal()
+		return "decimal(" + d.String() + ")"
 	}
+	return "<?>"
+}
+
+// testObj is the test-local object literal convenience — alternating
+// key string / Value pairs, in insertion order.
+func testObj(pairs ...any) *OrderedObject {
+	if len(pairs)%2 != 0 {
+		panic("testObj requires an even number of arguments")
+	}
+	o := NewOrderedObject()
+	for i := 0; i+1 < len(pairs); i += 2 {
+		key, ok := pairs[i].(string)
+		if !ok {
+			panic("testObj keys must be strings")
+		}
+		val, ok := pairs[i+1].(Value)
+		if !ok {
+			panic("testObj values must be core.Value")
+		}
+		o.Set(key, val)
+	}
+	return o
+}
+
+// nestedDeepFixture builds the deep nesting case with intermediate steps —
+// depth spelled out beats a parenthesis ladder.
+func nestedDeepFixture() Value {
+	e := testObj("e", Number(2.5))
+	d := Array(BigInt(big.NewInt(1)), Object(e))
+	c := testObj("d", d)
+	b := testObj("c", Object(c))
+	a := testObj("b", Object(b))
+	return Object(testObj("a", Object(a)))
 }
 
 // ── SER — serialize: input construction must produce the exact wire ───────
 
 func TestSerMatrix(t *testing.T) {
-	obj := func(pairs ...any) *OrderedObject { return ObjectOf(pairs...) }
 	cases := []struct {
 		id    string
-		input any
+		input Value
 		wire  string
 	}{
-		{"ser/int-small", obj("v", 42.0), `{"v":42}`},
-		{"ser/int-negative", obj("v", -7.0), `{"v":-7}`},
-		{"ser/int-zero", obj("v", 0.0), `{"v":0}`},
-		{"ser/bigint-safe-max", obj("v", big.NewInt(9007199254740991)), `{"v":9007199254740991}`},
-		{"ser/bigint-over-safe", obj("v", mustBig("9007199254740993")), `{"v":9007199254740993}`},
-		{"ser/bigint-huge", obj("v", mustBig("123456789012345678901234567890")), `{"v":123456789012345678901234567890}`},
-		{"ser/bigint-negative-huge", obj("v", mustBig("-123456789012345678901234567890")), `{"v":-123456789012345678901234567890}`},
-		{"ser/float-simple", obj("v", 1.5), `{"v":1.5}`},
-		{"ser/float-negative", obj("v", -0.25), `{"v":-0.25}`},
-		{"ser/string-unicode", obj("v", "città € ✓ "), `{"v":"città € ✓ "}`},
-		{"ser/string-escapes", obj("v", "a\"b\\c\nd\te"), `{"v":"a\"b\\c\nd\te"}`},
-		{"ser/null", obj("v", nil), `{"v":null}`},
-		{"ser/bool-true", obj("v", true), `{"v":true}`},
-		{"ser/bool-false", obj("v", false), `{"v":false}`},
-		{"ser/array-mixed", obj("v", []any{1.0, big.NewInt(2), 1.5, "x", nil, true}), `{"v":[1,2,1.5,"x",null,true]}`},
-		{"ser/nested-deep", obj("a", obj("b", obj("c", obj("d", []any{big.NewInt(1), obj("e", 2.5)})))), `{"a":{"b":{"c":{"d":[1,{"e":2.5}]}}}}`},
-		{"ser/key-order-preserved", obj("z", 1.0, "a", 2.0, "m", 3.0), `{"z":1,"a":2,"m":3}`},
-		{"ser/bigint-in-nested-array", obj("items", []any{obj("id", mustBig("9007199254740993"), "n", "x")}), `{"items":[{"id":9007199254740993,"n":"x"}]}`},
-		{"ser/empty-object", NewOrderedObject(), `{}`},
-		{"ser/empty-array", obj("v", []any{}), `{"v":[]}`},
+		{"ser/int-small", Object(testObj("v", Number(42))), `{"v":42}`},
+		{"ser/int-negative", Object(testObj("v", Number(-7))), `{"v":-7}`},
+		{"ser/int-zero", Object(testObj("v", Number(0))), `{"v":0}`},
+		{"ser/bigint-safe-max", Object(testObj("v", BigInt(big.NewInt(9007199254740991)))), `{"v":9007199254740991}`},
+		{"ser/bigint-over-safe", Object(testObj("v", BigInt(mustBig("9007199254740993")))), `{"v":9007199254740993}`},
+		{"ser/bigint-huge", Object(testObj("v", BigInt(mustBig("123456789012345678901234567890")))), `{"v":123456789012345678901234567890}`},
+		{"ser/bigint-negative-huge", Object(testObj("v", BigInt(mustBig("-123456789012345678901234567890")))), `{"v":-123456789012345678901234567890}`},
+		{"ser/float-simple", Object(testObj("v", Number(1.5))), `{"v":1.5}`},
+		{"ser/float-negative", Object(testObj("v", Number(-0.25))), `{"v":-0.25}`},
+		{"ser/string-unicode", Object(testObj("v", Str("città € ✓ "))), `{"v":"città € ✓ "}`},
+		{"ser/string-escapes", Object(testObj("v", Str("a\"b\\c\nd\te"))), `{"v":"a\"b\\c\nd\te"}`},
+		{"ser/null", Object(testObj("v", Null())), `{"v":null}`},
+		{"ser/bool-true", Object(testObj("v", Bool(true))), `{"v":true}`},
+		{"ser/bool-false", Object(testObj("v", Bool(false))), `{"v":false}`},
+		{"ser/array-mixed", Object(testObj("v", Array(Number(1), BigInt(big.NewInt(2)), Number(1.5), Str("x"), Null(), Bool(true)))), `{"v":[1,2,1.5,"x",null,true]}`},
+		{"ser/nested-deep", nestedDeepFixture(), `{"a":{"b":{"c":{"d":[1,{"e":2.5}]}}}}`},
+		{"ser/key-order-preserved", Object(testObj("z", Number(1), "a", Number(2), "m", Number(3))), `{"z":1,"a":2,"m":3}`},
+		{"ser/bigint-in-nested-array", Object(testObj("items", Array(Object(testObj("id", BigInt(mustBig("9007199254740993")), "n", Str("x")))))), `{"items":[{"id":9007199254740993,"n":"x"}]}`},
+		{"ser/empty-object", Object(NewOrderedObject()), `{}`},
+		{"ser/empty-array", Object(testObj("v", Array())), `{"v":[]}`},
 	}
 	for _, c := range cases {
 		t.Run(c.id, func(t *testing.T) {
@@ -101,6 +141,10 @@ func mustBig(digits string) *big.Int {
 		panic("bad test digits: " + digits)
 	}
 	return bi
+}
+
+func mustDecimal(input string) decimal.Decimal {
+	return decimal.Parse(input)
 }
 
 // ── DES — parse: the wire must materialize the exact value shape ──────────
@@ -203,13 +247,39 @@ func TestProblemDetailsShapePerObject(t *testing.T) {
 	// the outer object has the shape (status reverts to number), the nested
 	// one does not (its status stays bigint)
 	v := ParseExtJSONMust(`{"type":"t","title":"t","detail":"d","status":400,"inner":{"status":500}}`)
-	obj := v.(*OrderedObject)
-	if _, ok := obj.vals["status"].(float64); !ok {
-		t.Fatal("shaped status must be float64")
+	obj, _ := v.AsObject()
+	if obj.MustGet("status").Kind() != KindNumber {
+		t.Fatal("shaped status must be Number")
 	}
-	inner := obj.vals["inner"].(*OrderedObject)
-	if _, ok := inner.vals["status"].(*big.Int); !ok {
+	inner, _ := obj.MustGet("inner").AsObject()
+	if inner.MustGet("status").Kind() != KindBigInt {
 		t.Fatal("unshaped nested status must stay bigint")
+	}
+}
+
+func TestDecimalDegradesThroughToWire(t *testing.T) {
+	// the semantic kind never survives serialization: the emitted bytes
+	// are the degraded tree — decimal self-describes, recursion included
+	d := mustDecimal("12.34")
+	arr := Array(Object(testObj("price", Decimal(d))))
+	if got := SerializeExtJSON(arr); got != `[{"price":"12.34d"}]` {
+		t.Fatalf("decimal degradation drift — got %s", got)
+	}
+}
+
+func TestIndentSerializerMirrorJS(t *testing.T) {
+	// SerializeExtJSONIndent mirrors JSON.stringify(value, null, space):
+	// items on their own lines, space*depth indent, space after the key
+	// colon, empty containers compact
+	v := Object(testObj("a", Array(Number(1), Number(2)), "e", Array(), "o", Object(NewOrderedObject())))
+	expect := "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"e\": [],\n  \"o\": {}\n}"
+	if got := SerializeExtJSONIndent(v, 2); got != expect {
+		t.Fatalf("indent mismatch — expected %q got %q", expect, got)
+	}
+	// non-positive space degrades to compact — ECMA semantics
+	compact := Object(testObj("a", Number(1)))
+	if got := SerializeExtJSONIndent(compact, 0); got != `{"a":1}` {
+		t.Fatalf("zero-space must be compact — got %q", got)
 	}
 }
 
