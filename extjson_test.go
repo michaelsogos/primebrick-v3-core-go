@@ -31,7 +31,7 @@ func describe(v Value) string {
 		return "str(" + s + ")"
 	case KindNumber:
 		n, _ := v.AsNumber()
-		return "num(" + printFloat(n) + ")"
+		return "num(" + SerializeExtJSON(Number(n)) + ")"
 	case KindBigInt:
 		bi, _ := v.AsBigInt()
 		return "bigint(" + bi.String() + ")"
@@ -303,8 +303,11 @@ func TestFloatPrintingContractAnchors(t *testing.T) {
 		{123456789.123, "123456789.123"},
 		{math.Copysign(0, -1), "0"},
 	}
+	// printFloat is internal to the generated package — the contract is
+	// measured through the public serialization path, which prints the
+	// float bare (SerializeExtJSON(Number(x)) IS printFloat(x) on the wire).
 	for _, c := range cases {
-		if got := printFloat(c.v); got != c.expect {
+		if got := SerializeExtJSON(Number(c.v)); got != c.expect {
 			t.Fatalf("printFloat(%v) — expected %s got %s", c.v, c.expect, got)
 		}
 	}
