@@ -16,21 +16,27 @@ rejected, positions in every error:
 
 ```go
 v, err := core.ParseExtJSON(`{"id":9007199254740993,"price":1.5}`)
-// integers materialize as *big.Int — exact at ANY precision, even beyond 2^53
-// non-integral floats stay float64
+// the tree is TYPED — closed Kind-discriminated immutable Values, never any:
+// integers materialize as KindBigInt — exact at ANY precision, even beyond 2^53
+// non-integral floats stay KindNumber — the discrimination is compile-time visible
+obj, _ := v.AsObject()
+id, ok := obj.MustGet("id").AsBigInt() // comma-ok: false for every other kind, ever
 ```
 
 **The numeric contract, honestly** — integer-valued numbers become
-`*big.Int` even in disguise (`1e3` → 1000, `1.0` → 1); inside an RFC7807
-problem-details object an integer `status` stays float64, because HTTP
-statuses are never domain integers.
+bigint kind even in disguise (`1e3` → 1000, `1.0` → 1); inside an RFC7807
+problem-details object an integer `status` stays number kind, because HTTP
+statuses are never domain integers. The value model is a closed typed union
+(`core.Value` + `core.Kind`) — unsupported Go types are compile errors, not
+runtime panics.
 
 **Byte-exact serialization** — bigints as bare digits at arbitrary
 precision, floats printed exactly as JavaScript does (measured
 digit-identical over 250k doubles), object keys in insertion order:
 
 ```go
-core.SerializeExtJSON(v) // {"id":9007199254740993,"price":1.5}
+core.SerializeExtJSON(v)       // {"id":9007199254740993,"price":1.5}
+core.SerializeExtJSONIndent(v, 2) // the reference `space` parameter, ECMA-exact
 ```
 
 ## Dependencies
