@@ -28,7 +28,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
-
 )
 
 // FieldIssue — one validation failure: path/code/message, the wire shape.
@@ -86,16 +85,6 @@ func numFloat(v any) float64 {
 		return f
 	}
 	return math.NaN()
-}
-
-func isIntValued(v any) bool {
-	if b, ok := v.(*big.Int); ok {
-		return b != nil
-	}
-	if f, ok := v.(float64); ok {
-		return f == math.Trunc(f) && !math.IsNaN(f) && !math.IsInf(f, 0)
-	}
-	return false
 }
 
 // kmsg — the parameterized message key: `key|{json-params}` — the params are
@@ -470,11 +459,11 @@ var slugRe = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 var noSpaceRe = regexp.MustCompile(`^\S+$`)
 var langRe = regexp.MustCompile(`^[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$`)
 
-func isIdentifier(v string) bool  { return identifierRe.MatchString(v) }
-func isSnakeKey(v string) bool    { return snakeKeyRe.MatchString(v) }
-func isDottedKey(v string) bool   { return dottedKeyRe.MatchString(v) }
-func isDottedGlob(v string) bool  { return dottedGlobRe.MatchString(v) }
-func isSlug(v string) bool        { return slugRe.MatchString(v) }
-func isNoSpace(v string) bool     { return noSpaceRe.MatchString(v) }
-func isLang(v string) bool        { return langRe.MatchString(v) }
-func isUUID(v string) bool        { return uuidRe.MatchString(v) }
+func isIdentifier(v string) bool { return identifierRe.MatchString(v) }
+func isSnakeKey(v string) bool   { return snakeKeyRe.MatchString(v) }
+func isDottedKey(v string) bool  { return dottedKeyRe.MatchString(v) }
+func isDottedGlob(v string) bool { return dottedGlobRe.MatchString(v) }
+func isSlug(v string) bool       { return slugRe.MatchString(v) }
+func isNoSpace(v string) bool    { return noSpaceRe.MatchString(v) }
+func isLang(v string) bool       { return langRe.MatchString(v) }
+func isUUID(v string) bool       { return uuidRe.MatchString(v) }

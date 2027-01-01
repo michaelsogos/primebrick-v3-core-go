@@ -345,7 +345,6 @@ func JSONSchemaCheck(value any, schema map[string]any, path string) []FieldIssue
 	return out
 }
 
-
 var formatChecks = map[string]func(string) bool{
 	"email":       isEmail,
 	"uuid":        isUUID,

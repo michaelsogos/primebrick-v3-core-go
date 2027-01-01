@@ -11,7 +11,6 @@
 package core
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -275,7 +274,3 @@ func ValidIanaTz(tz string) bool {
 	_, err := time.LoadLocation(tz)
 	return err == nil
 }
-
-// errSequenceParse — typed wrapper so validators can detect parse failures
-// without string matching (errors.As discipline).
-var errSequenceParse = errors.New("sequence parse failure")
